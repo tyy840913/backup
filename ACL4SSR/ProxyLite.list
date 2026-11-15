@@ -122,6 +122,7 @@ DOMAIN-KEYWORD,spotify
 DOMAIN-KEYWORD,twitch
 DOMAIN-KEYWORD,disneyplus
 DOMAIN-KEYWORD,primevideo
+
 # Netflix CDN（实测国内连接被丢，必须收录，否则无法播放）
 DOMAIN-SUFFIX,nflxvideo.net
 DOMAIN-SUFFIX,nflximg.net
