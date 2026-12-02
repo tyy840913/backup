@@ -1,243 +1,427 @@
 #!/bin/bash
+#================================================================
+# Mihomo Docker 一键部署与管理脚本（Debian / Ubuntu，APT 系）
+# 命令: install | uninstall | status | restart | logs | menu
+#================================================================
 
-R='\033[1;31m'; G='\033[1;32m'; Y='\033[1;33m'; B='\033[1;34m'; C='\033[1;36m'; N='\033[0m'
+# ---------- 颜色 ----------
+R='\033[1;31m'; G='\033[1;32m'; Y='\033[1;33m'
+B='\033[1;34m'; C='\033[1;36m'; N='\033[0m'
 
+# ---------- 常量 ----------
 CONF_DIR="/etc/mihomo"
 DATA_DIR="/docker_data/mihomo"
+CONTAINER="mihomo"
+IMAGE="metacubex/mihomo:latest"
 GH_PROXY="https://git.woskee.nyc.mn/"
+DOCKER_MIRRORS=(docker.m.daocloud.io docker.1ms.run dockerpull.org)
 
+# ---------- 通用工具 ----------
 handle_error() { echo -e "${R}$1${N}"; exit 1; }
+ok()   { echo -e "  ${G}✓${N} $1"; }
+warn() { echo -e "  ${Y}⚠ $1${N}"; }
+
+require_root() {
+  [[ $EUID -ne 0 ]] && handle_error "请以 root 运行（sudo -i 或 sudo bash $0 $1）"
+}
+
+require_docker() {
+  command -v docker &>/dev/null || handle_error "Docker 未安装，请先执行: bash $0 install"
+}
+
+# 等待 Docker daemon 就绪（新装后不会立刻可用）
+wait_docker_ready() {
+  local timeout=${1:-30} i
+  for ((i = 0; i < timeout; i++)); do
+    docker info &>/dev/null && return 0
+    sleep 1
+  done
+  return 1
+}
+
+# 容器存在性 / 运行状态（精确匹配容器名）
+container_exists() {
+  docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx "$CONTAINER"
+}
+container_up() {
+  [[ -n $(docker ps -q --filter "name=^/$CONTAINER$" 2>/dev/null) ]]
+}
+remove_container() {
+  docker rm -f "$CONTAINER" &>/dev/null
+}
+
+get_host_ip() {
+  local ip
+  ip=$(hostname -I 2>/dev/null | awk '{print $1}')
+  [[ -z "$ip" ]] && ip=$(ip -4 route get 1 2>/dev/null | awk '{print $7; exit}')
+  echo "$ip"
+}
+
+docker_version() {
+  docker --version 2>/dev/null | awk '{print $3}' | tr -d ','
+}
+
+# 下载文件：dl_file <url> <输出路径> <描述>
+dl_file() {
+  local url=$1 out=$2 desc=$3
+  echo -ne "下载 $desc ... "
+  if curl -fsSL --connect-timeout 15 --max-time 120 --retry 2 "$url" -o "$out"; then
+    echo -e "${G}✓${N}"; return 0
+  fi
+  echo -e "${R}✗${N}"; return 1
+}
 
 # ========================== 系统检测 ==========================
 detect_os() {
-  source /etc/os-release 2>/dev/null || handle_error "无法检测操作系统"
-  OS=$ID
-  [[ "$OS" =~ ^(debian|ubuntu|alpine)$ ]] || handle_error "仅支持 Debian/Ubuntu/Alpine"
-  echo -e "${G}系统: $OS $VERSION_ID, 架构: $(uname -m)${N}"
+  [[ -r /etc/os-release ]] || handle_error "无法检测操作系统（缺少 /etc/os-release）"
+  . /etc/os-release
+  [[ "$ID" == "debian" || "$ID" == "ubuntu" ]] \
+    || handle_error "仅支持 Debian/Ubuntu（当前: ${ID:-未知}）"
+  echo -e "${G}系统: ${PRETTY_NAME:-$ID $VERSION_ID}，架构: $(uname -m)${N}"
+}
+
+# ========================== 基础工具（APT） ==========================
+ensure_tools() {
+  local need=()
+  command -v curl &>/dev/null || need+=(curl)
+  command -v tar  &>/dev/null || need+=(tar)
+  command -v ip   &>/dev/null || need+=(iproute2)
+  ((${#need[@]})) || return 0
+
+  echo -e "${Y}安装依赖: ${need[*]} ...${N}"
+  apt-get update -y &>/dev/null || true
+  apt-get install -y "${need[@]}" || handle_error "依赖安装失败: ${need[*]}"
+  ok "依赖就绪"
 }
 
 # ========================== Docker 安装 ==========================
 install_docker() {
-  command -v docker &>/dev/null && echo -e "${G}Docker 已安装: $(docker --version)${N}" && return
-  echo -e "${Y}安装 Docker...${N}"
-  case $OS in
-    alpine) apk update && apk add docker && rc-update add docker boot && service docker start ;;
-    debian|ubuntu) curl -fsSL "${GH_PROXY}https://get.docker.com" | sh -s -- --mirror Aliyun && systemctl enable docker && systemctl start docker ;;
-  esac
-  command -v docker &>/dev/null || handle_error "Docker 安装失败"
-  echo -e "${G}Docker 安装成功${N}"
+  if command -v docker &>/dev/null; then
+    ok "Docker 已安装: $(docker_version)"
+  else
+    echo -e "${Y}安装 Docker（阿里云镜像源）...${N}"
+    local installed=0 url
+    for url in "${GH_PROXY}https://get.docker.com" "https://get.docker.com"; do
+      if curl -fsSL --max-time 120 "$url" | sh -s -- --mirror Aliyun; then
+        installed=1; break
+      fi
+      warn "安装脚本下载失败，尝试下一个源..."
+    done
+    ((installed)) || handle_error "Docker 安装脚本无法下载，请检查网络后重试"
+
+    systemctl enable --now docker &>/dev/null || service docker start &>/dev/null
+    command -v docker &>/dev/null || handle_error "Docker 安装失败"
+    ok "Docker 安装成功: $(docker_version)"
+  fi
+
+  wait_docker_ready || handle_error "Docker 守护进程未就绪，请手动执行: systemctl start docker"
 }
 
-# ========================== 基础工具 ==========================
-ensure_tools() {
-  local pm; [[ $OS == alpine ]] && pm="apk" || pm="apt-get"
-  command -v curl &>/dev/null || { echo -e "${Y}安装 curl...${N}"; $pm install -y curl 2>/dev/null || true; }
-  command -v tar &>/dev/null || { echo -e "${Y}安装 tar...${N}"; $pm install -y tar 2>/dev/null || true; }
-}
-
-# ========================== 配置检查 + 软链 ==========================
+# ========================== 配置检查 + 软链 + 下载 ==========================
 setup_config() {
   echo -e "\n${B}--- 检查配置 ---${N}"
+  mkdir -p "$CONF_DIR" "$DATA_DIR"
 
-  if [[ -d "$DATA_DIR" ]] && [[ -f "$DATA_DIR/config.yaml" ]]; then
-    echo -e "${G}从 $DATA_DIR 检测到配置${N}"
-    mkdir -p "$CONF_DIR"
-    local linked=0
+  # 优先级 1: DATA_DIR 已有配置 → 软链到 CONF_DIR（数据目录优先）
+  if [[ -f "$DATA_DIR/config.yaml" ]]; then
+    ok "从 $DATA_DIR 检测到配置"
+    local f linked=0
     for f in "$DATA_DIR"/*; do
-      if [[ -f "$f" ]]; then
-        ln -sf "$f" "$CONF_DIR/$(basename "$f")"
-        echo -e "${G}  ✓ 已链接 $(basename "$f")${N}"
-        linked=1
-      fi
+      [[ -f "$f" ]] || continue
+      ln -sf "$f" "$CONF_DIR/$(basename "$f")"
+      ok "已链接 $(basename "$f")"
+      linked=1
     done
-    [[ $linked -eq 0 ]] && echo -e "${Y}  ⚠ DATA_DIR 中没有文件需要链接${N}"
+    ((linked)) || warn "$DATA_DIR 中没有需要链接的文件"
     return 0
   fi
 
-  if [[ -d "$CONF_DIR" ]] && [[ -f "$CONF_DIR/config.yaml" ]]; then
-    echo -e "${G}使用现有 $CONF_DIR${N}"
+  # 优先级 2: CONF_DIR 已有配置 → 直接使用
+  if [[ -f "$CONF_DIR/config.yaml" ]]; then
+    ok "使用现有配置: $CONF_DIR"
     return 0
   fi
 
-  # 需要下载
+  # 优先级 3: 全新下载
   echo -e "${Y}未检测到配置，开始下载...${N}"
   mkdir -p "$CONF_DIR/ruleset" "$CONF_DIR/ui"
-  echo -e "${G}配置目录: $CONF_DIR${N}"
 
-  dl() {
-    local url=$1 out=$2 desc=$3
-    echo -n "下载 $desc... "
-    if curl -fsSL --connect-timeout 30 --max-time 120 "$url" -o "$out"; then
-      echo -e "${G}✓${N}"; return 0
-    fi
-    echo -e "${R}✗${N}"; return 1
-  }
+  # config.yaml 是必需文件，失败则终止（避免带病启动）
+  dl_file "https://git.luxxk.dpdns.org/raw.githubusercontent.com/tyy840913/mihomo-proxy/refs/heads/master/mihomo-docker/files/config.yaml" \
+          "$CONF_DIR/config.yaml" "Mihomo 配置" \
+    || handle_error "config.yaml 下载失败，无法继续。请检查网络后重新运行安装"
 
-  dl "https://git.luxxk.dpdns.org/raw.githubusercontent.com/tyy840913/mihomo-proxy/refs/heads/master/mihomo-docker/files/config.yaml" \
-    "$CONF_DIR/config.yaml" "Mihomo 配置" || echo -e "${Y}  ⚠ 配置下载失败${N}"
-
-  dl "https://git.luxxk.dpdns.org/raw.githubusercontent.com/tyy840913/backup/refs/heads/main/mihomo_config.sh" \
-    "$CONF_DIR/user-script.sh" "用户脚本" && chmod +x "$CONF_DIR/user-script.sh" || true
+  # 以下均为可选文件，失败仅警告
+  dl_file "https://git.luxxk.dpdns.org/raw.githubusercontent.com/tyy840913/backup/refs/heads/main/mihomo_config.sh" \
+          "$CONF_DIR/user-script.sh" "用户脚本" \
+    && chmod +x "$CONF_DIR/user-script.sh" || warn "用户脚本下载失败（可选）"
 
   if [[ ! -f "$CONF_DIR/ui/index.html" ]]; then
-    local tmpd=$(mktemp -d)
-    if dl "https://git.luxxk.dpdns.org/github.com/MetaCubeX/metacubexd/releases/download/v1.187.1/compressed-dist.tgz" \
-      "$tmpd/ui.tgz" "UI 面板"; then
-      tar -xzf "$tmpd/ui.tgz" -C "$CONF_DIR/ui" && echo -e "${G}  ✓ UI 解压完成${N}"
+    local tmpd; tmpd=$(mktemp -d)
+    if dl_file "https://git.luxxk.dpdns.org/github.com/MetaCubeX/metacubexd/releases/download/v1.187.1/compressed-dist.tgz" \
+               "$tmpd/ui.tgz" "UI 面板"; then
+      if tar -xzf "$tmpd/ui.tgz" -C "$CONF_DIR/ui" 2>/dev/null; then
+        ok "UI 解压完成"
+      else
+        warn "UI 解压失败"
+      fi
     fi
     rm -rf "$tmpd"
+    [[ -f "$CONF_DIR/ui/index.html" ]] || warn "UI 面板不可用（不影响代理功能）"
   fi
 
   if [[ ! -f "$CONF_DIR/Country.mmdb" ]]; then
-    for s in \
-      "https://git.woskee.dpdns.org/github.com/MetaCubeX/meta-rules-dat/releases/download/latest/country.mmdb" \
-      "https://git.woskee.dpdns.org/github.com/Loyalsoldier/geoip/releases/latest/download/Country.mmdb"; do
-      dl "$s" "$CONF_DIR/Country.mmdb" "GeoIP" && break
-    done
+    dl_file "https://git.woskee.dpdns.org/github.com/MetaCubeX/meta-rules-dat/releases/download/latest/country.mmdb" \
+            "$CONF_DIR/Country.mmdb" "GeoIP 数据库" \
+      || warn "GeoIP 下载失败，Mihomo 启动后会自动重试"
   fi
+}
+
+# ========================== 镜像拉取 ==========================
+pull_image() {
+  echo -e "\n${C}→ 拉取镜像 $IMAGE（可能需要几分钟）...${N}"
+  if docker pull "$IMAGE"; then
+    ok "镜像拉取成功"; return 0
+  fi
+
+  warn "Docker Hub 拉取失败，尝试国内镜像源..."
+  local m
+  for m in "${DOCKER_MIRRORS[@]}"; do
+    if docker pull "$m/metacubex/mihomo:latest"; then
+      docker tag "$m/metacubex/mihomo:latest" "$IMAGE"
+      ok "通过 $m 拉取成功"; return 0
+    fi
+    warn "镜像源 $m 不可用"
+  done
+  handle_error "所有镜像源均拉取失败，请检查网络后手动执行: docker pull $IMAGE"
 }
 
 # ========================== 启动容器 ==========================
-start_container() {
-  local host_ip=$(hostname -I 2>/dev/null | awk '{print $1}')
-  [[ -z "$host_ip" ]] && host_ip=$(ip route get 1 2>/dev/null | awk '{print $7}' | head -1) || true
-
-  setup_config
-
-  echo -e "\n${B}--- 部署容器 ---${N}"
-
-  # 先尝试 host 网络
-  echo -e "${C}尝试 host 网络模式...${N}"
-  if docker run -d --name=mihomo --restart=unless-stopped --network=host \
-    -v "$CONF_DIR:/root/.config/mihomo" \
-    -v "$DATA_DIR:$DATA_DIR" metacubex/mihomo:latest &>/dev/null; then
-    sleep 5
-    if docker ps --filter "name=mihomo" --format "{{.Status}}" | grep -q "Up"; then
-      echo -e "${G}  ✓ host 模式启动成功${N}"
-      print_info "$host_ip"; return
-    fi
-  fi
-
-  # host 失败则桥接
-  echo -e "${Y}host 失败，尝试桥接模式...${N}"
-  if docker run -d --name=mihomo --restart=unless-stopped \
-    -p 7890:7890 -p 7891:7891 -p 7892:7892 -p 9090:9090 \
-    -v "$CONF_DIR:/root/.config/mihomo" \
-    -v "$DATA_DIR:$DATA_DIR" metacubex/mihomo:latest &>/dev/null; then
-    sleep 5
-    if docker ps --filter "name=mihomo" --format "{{.Status}}" | grep -q "Up"; then
-      echo -e "${G}  ✓ 桥接模式启动成功${N}"
-      print_info "$host_ip"; return
-    fi
-  fi
-
-  handle_error "启动失败: $(docker logs mihomo --tail 20 2>/dev/null)"
-}
-
 print_info() {
   local ip=$1
-  echo -e "${G}  ✓ 控制面板: http://$ip:9090/ui${N}"
-  echo -e "${G}  ✓ 混合代理: $ip:7890${N}"
-  echo -e "${G}  ✓ HTTP 代理: $ip:7891${N}"
-  echo -e "${G}  ✓ SOCKS代理: $ip:7892${N}"
+  echo -e "${G} ✓ 控制面板: http://$ip:9090/ui${N}"
+  echo -e "${G} ✓ 混合代理: $ip:7890${N}"
+  echo -e "${G} ✓ HTTP 代理: $ip:7891${N}"
+  echo -e "${G} ✓ SOCKS代理: $ip:7892${N}"
+}
+
+start_container() {
+  local ip; ip=$(get_host_ip)
+
+  setup_config
+  pull_image
+
+  echo -e "\n${B}--- 部署容器 ---${N}"
+  remove_container   # 清理残留，避免重名冲突
+
+  # --- 方式一: host 网络 ---
+  echo -e "${C}尝试 host 网络模式...${N}"
+  if docker run -d --name "$CONTAINER" --restart unless-stopped --network host \
+       -v "$CONF_DIR:/root/.config/mihomo" \
+       -v "$DATA_DIR:$DATA_DIR" \
+       "$IMAGE" >/dev/null; then
+    sleep 5
+    if container_up; then
+      ok "host 模式启动成功"
+      print_info "$ip"; return 0
+    fi
+    echo -e "${Y}容器启动后退出，最近日志:${N}"
+    docker logs "$CONTAINER" --tail 15 2>&1 | sed 's/^/    /'
+  fi
+  warn "host 模式失败，切换桥接模式..."
+
+  # --- 方式二: 桥接网络 ---
+  remove_container
+  echo -e "${C}尝试桥接网络模式...${N}"
+  if docker run -d --name "$CONTAINER" --restart unless-stopped \
+       -p 7890:7890 -p 7891:7891 -p 7892:7892 -p 9090:9090 \
+       -v "$CONF_DIR:/root/.config/mihomo" \
+       -v "$DATA_DIR:$DATA_DIR" \
+       "$IMAGE" >/dev/null; then
+    sleep 5
+    if container_up; then
+      ok "桥接模式启动成功"
+      print_info "$ip"; return 0
+    fi
+    echo -e "${Y}容器启动后退出，最近日志:${N}"
+    docker logs "$CONTAINER" --tail 15 2>&1 | sed 's/^/    /'
+  fi
+
+  # --- 两种方式均失败: 给出真实原因 ---
+  local reason
+  if container_exists; then
+    reason="容器日志:\n$(docker logs "$CONTAINER" --tail 20 2>&1)"
+  else
+    reason="容器未创建，请检查上方 Docker 报错（常见原因: 端口占用 / 镜像拉取失败）"
+  fi
+  handle_error "启动失败。$reason"
 }
 
 # ========================== 安装 ==========================
 cmd_install() {
+  require_root install
   echo -e "\n${C}══════════ 开始安装 ══════════${N}"
-  if docker ps -a --format '{{.Names}}' 2>/dev/null | grep -q "^mihomo$"; then
-    printf "${Y}已检测到 mihomo 容器，是否重新安装？[y/N]: ${N}"
-    read -r reinstall
-    [[ ! "$reinstall" =~ ^[yY] ]] && echo -e "${Y}已取消${N}" && return
+
+  # 已有容器 → 询问是否重新部署
+  if container_exists; then
+    local re
+    read -rp "已检测到 $CONTAINER 容器，是否重新部署？[y/N]: " re
+    [[ "$re" =~ ^[yY]$ ]] || { echo -e "${Y}已取消${N}"; return 0; }
     echo -e "${C}→ 删除旧容器...${N}"
-    docker stop mihomo 2>/dev/null || true
-    docker rm mihomo 2>/dev/null || true
+    remove_container
   fi
+
   detect_os
-  echo -e "${C}→ 检测工具...${N}"; ensure_tools
-  echo -e "${C}→ Docker...${N}"; install_docker
-  echo -e "${C}→ 启动容器...${N}"; start_container
+  echo -e "${C}→ 检查系统依赖...${N}"; ensure_tools
+  echo -e "${C}→ 检查 Docker...${N}";  install_docker
+  start_container
+
   echo -e "\n${G}══════════ 安装完成 ══════════${N}"
+}
+
+# ========================== 卸载 ==========================
+cmd_uninstall() {
+  require_root uninstall
+  require_docker
+
+  if container_exists; then
+    local re
+    read -rp "确认卸载 $CONTAINER 容器？[y/N]: " re
+    [[ "$re" =~ ^[yY]$ ]] || { echo -e "${Y}已取消${N}"; return 0; }
+    docker rm -f "$CONTAINER" && ok "容器已删除"
+  else
+    warn "容器不存在，无需卸载"
+  fi
+
+  local re
+  read -rp "是否同时删除配置和数据目录（$CONF_DIR / $DATA_DIR）？[y/N]: " re
+  if [[ "$re" =~ ^[yY]$ ]]; then
+    rm -rf "$CONF_DIR" "$DATA_DIR"
+    ok "配置和数据目录已删除"
+  else
+    ok "配置和数据目录已保留"
+  fi
 }
 
 # ========================== 状态检查 ==========================
 check_status() {
-  local host_ip=$(hostname -I 2>/dev/null | awk '{print $1}')
-  [[ -z "$host_ip" ]] && host_ip=$(ip route get 1 2>/dev/null | awk '{print $7}' | head -1) || true
-  local iface=$(ip route | grep default | awk '{print $5}' | head -1)
+  local ip iface
+  ip=$(get_host_ip)
+  iface=$(ip route 2>/dev/null | awk '/default/{print $5; exit}')
 
   echo -e "\n${G}========== Mihomo 状态 ==========${N}"
-  echo -e "IP: ${G}$host_ip${N}, 接口: ${G}$iface${N}"
+  echo -e "主机 IP: ${G}${ip:-未知}${N}   网卡: ${G}${iface:-未知}${N}"
 
-  if command -v docker &>/dev/null; then
-    echo -e "Docker: ${G}已安装${N}"
-    local docker_up=false
-    if command -v systemctl &>/dev/null; then
-      systemctl is-active --quiet docker 2>/dev/null && docker_up=true
-    elif command -v rc-service &>/dev/null; then
-      rc-service docker status &>/dev/null && docker_up=true
-    elif command -v service &>/dev/null; then
-      service docker status &>/dev/null && docker_up=true
-    fi
-    $docker_up && echo -e "Docker 服务: ${G}运行中${N}" \
-              || echo -e "Docker 服务: ${R}未运行${N}"
+  if ! command -v docker &>/dev/null; then
+    echo -e "Docker: ${R}未安装${N}"
+    return 1
+  fi
+  echo -e "Docker: ${G}已安装${N} ($(docker_version))"
+
+  if wait_docker_ready 3; then
+    echo -e "Docker 服务: ${G}运行中${N}"
   else
-    echo -e "Docker: ${R}未安装${N}"; return
+    echo -e "Docker 服务: ${R}未运行${N}（执行: systemctl start docker）"
+    return 1
   fi
 
-  local cid=$(docker ps -q --filter name=mihomo 2>/dev/null) || true
-  if [[ -n "$cid" ]]; then
-    local nm=$(docker inspect mihomo --format '{{.HostConfig.NetworkMode}}' 2>/dev/null) || true
-    local sa=$(docker inspect -f '{{.State.StartedAt}}' mihomo 2>/dev/null) || true
-    local sec=0
-    [[ -n "$sa" ]] && sec=$(( $(date +%s) - $(date -d "$sa" +%s) )) 2>/dev/null || true
-    echo -e "容器: ${G}运行中${N} | 网络: ${G}$nm${N}"
-    echo -e "运行: $((sec/86400))d $((sec%86400/3600))h $((sec%3600/60))m"
-  else
-    local aid=$(docker ps -aq --filter name=mihomo 2>/dev/null) || true
-    if [[ -n "$aid" ]]; then
-      echo -e "容器: ${Y}已停止${N}"
-      docker start mihomo &>/dev/null && echo -e "${G}  ✓ 已启动${N}" || echo -e "${Y}  ⚠ 启动失败${N}"
+  if container_exists; then
+    if container_up; then
+      local net started sec
+      net=$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$CONTAINER" 2>/dev/null)
+      started=$(docker inspect -f '{{.State.StartedAt}}' "$CONTAINER" 2>/dev/null)
+      sec=0
+      [[ -n "$started" ]] && sec=$(( $(date +%s) - $(date -d "$started" +%s) ))
+      echo -e "容器: ${G}运行中${N} | 网络: ${G}$net${N} | 已运行: $((sec/86400))天 $((sec%86400/3600))小时 $((sec%3600/60))分"
     else
-      echo -e "容器: ${R}不存在${N}"
+      echo -e "容器: ${R}已停止${N}，尝试自动启动..."
+      if docker start "$CONTAINER" &>/dev/null; then
+        ok "已启动"
+      else
+        warn "启动失败，最近日志:"
+        docker logs "$CONTAINER" --tail 5 2>&1 | sed 's/^/    /'
+      fi
     fi
+  else
+    echo -e "容器: ${R}不存在${N}（执行: bash $0 install）"
+    return 1
   fi
 
-  curl -s -m 3 http://127.0.0.1:9090 &>/dev/null \
-    && echo -e "面板: ${G}可访问 http://$host_ip:9090/ui${N}" \
-    || echo -e "面板: ${R}无法访问${N}"
+  if curl -s -m 3 http://127.0.0.1:9090 &>/dev/null; then
+    echo -e "控制面板: ${G}可访问 http://$ip:9090/ui${N}"
+  else
+    echo -e "控制面板: ${R}无法访问${N}"
+  fi
 
-  [[ -f "$CONF_DIR/config.yaml" ]] && \
-    echo -e "配置: ${G}已存在${N}" || echo -e "配置: ${R}不存在${N}"
+  [[ -f "$CONF_DIR/config.yaml" ]] \
+    && echo -e "配置文件: ${G}存在 ($CONF_DIR)${N}" \
+    || echo -e "配置文件: ${R}不存在${N}"
+  echo -e "${G}================================${N}"
+}
 
-  echo -e "${G}==============================${N}"
+# ========================== 重启 / 日志 ==========================
+cmd_restart() {
+  require_docker
+  container_exists || handle_error "容器不存在，请先执行安装"
+  if docker restart "$CONTAINER" &>/dev/null; then
+    echo -e "${G}已重启${N}"
+  else
+    handle_error "重启失败，请查看日志: bash $0 logs"
+  fi
+}
+
+cmd_logs() {
+  require_docker
+  container_exists || handle_error "容器不存在，请先执行安装"
+  docker logs -f --tail 100 "$CONTAINER"
+}
+
+# ========================== 菜单 ==========================
+show_menu() {
+  while true; do
+    clear
+    echo -e "${C}══════════ Mihomo 管理 ══════════${N}"
+    echo "  1) 安装/重新部署"
+    echo "  2) 状态检查"
+    echo "  3) 重启容器"
+    echo "  4) 查看日志"
+    echo "  5) 卸载"
+    echo "  0) 退出"
+    read -rp "请选择: " ch
+    case "$ch" in
+      1) cmd_install ;;
+      2) check_status ;;
+      3) cmd_restart ;;
+      4) cmd_logs ;;
+      5) cmd_uninstall ;;
+      0) exit 0 ;;
+      *) warn "无效选择" ;;
+    esac
+    echo ""
+    read -rp "按回车键继续..." _
+  done
+}
+
+usage() {
+  cat <<EOF
+用法: bash $0 <命令>
+  install    安装/重新部署
+  uninstall  卸载容器（可选删除配置）
+  status     查看运行状态
+  restart    重启容器
+  logs       实时查看容器日志
+  menu       交互菜单（默认）
+EOF
 }
 
 # ========================== 主入口 ==========================
 case "${1:-menu}" in
-  install|i)   cmd_install ;;
-  status|st)   check_status ;;
-  restart)     docker restart mihomo && echo -e "${G}已重启${N}" ;;
-  *)
-    if docker ps -q --filter name=mihomo 2>/dev/null | grep -q .; then
-      while true; do
-        clear
-        echo -e "${C}===== Mihomo 管理 =====${N}"
-        echo " 1) 重新部署容器"
-        echo " 2) 状态检查"
-        echo " 3) 重启容器"
-        echo " 0) 退出"
-        read -p "请选择： " ch
-        case "$ch" in
-          1) cmd_install ;;
-          2) check_status ;;
-          3) docker restart mihomo && echo -e "${G}已重启${N}" ;;
-          0) exit 0 ;;
-        esac
-        read -p "按回车键继续..."
-      done
-    else
-      cmd_install
-    fi
-    ;;
+  install|i)      cmd_install ;;
+  uninstall|rm)   cmd_uninstall ;;
+  status|st)      check_status ;;
+  restart|re)     cmd_restart ;;
+  logs|log)       cmd_logs ;;
+  menu)           show_menu ;;
+  -h|--help|help) usage ;;
+  *)              usage; exit 1 ;;
 esac
