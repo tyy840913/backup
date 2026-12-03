@@ -12,12 +12,4 @@ xiaoya-alist部署 xiaoya.sh
 
 一键运行docker容器 docker-compose.sh
 
-**********************************************
-
-PVE磁盘转换 qm.sh
-
-系统防火墙设置 port.sh
-
-获取内网主机信息 ping_ip.sh
-
 

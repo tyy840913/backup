@@ -1,4 +1,5 @@
 #!/bin/bash
+set -o pipefail
 #================================================================
 # Mihomo Docker 一键部署与管理脚本（Debian / Ubuntu，APT 系）
 # 命令: install | uninstall | status | restart | logs | menu
@@ -13,7 +14,7 @@ CONF_DIR="/etc/mihomo"
 DATA_DIR="/docker_data/mihomo"
 CONTAINER="mihomo"
 IMAGE="metacubex/mihomo:latest"
-GH_PROXY="https://git.woskee.nyc.mn/"
+GH_PROXY="https://cdn.woskee.nyc.mn/"
 DOCKER_MIRRORS=(docker.m.daocloud.io docker.1ms.run dockerpull.org)
 
 # ---------- 通用工具 ----------
@@ -99,16 +100,10 @@ install_docker() {
   if command -v docker &>/dev/null; then
     ok "Docker 已安装: $(docker_version)"
   else
-    echo -e "${Y}安装 Docker（阿里云镜像源）...${N}"
-    local installed=0 url
-    for url in "${GH_PROXY}https://get.docker.com" "https://get.docker.com"; do
-      if curl -fsSL --max-time 120 "$url" | sh -s -- --mirror Aliyun; then
-        installed=1; break
-      fi
-      warn "安装脚本下载失败，尝试下一个源..."
-    done
-    ((installed)) || handle_error "Docker 安装脚本无法下载，请检查网络后重试"
-
+    echo -e "${Y}安装 Docker（社区版 docker.io，不用 Docker 官方源）...${N}"
+    # 优先发行版软件源；装不上再国内加速源(清华/中科大/阿里云，见 init.sh 换源)；不用 get.docker.com
+    apt-get update -qq &>/dev/null || true
+    apt-get install -y docker.io || handle_error "Docker 安装失败（可先运行 init.sh 换国内镜像源）"
     systemctl enable --now docker &>/dev/null || service docker start &>/dev/null
     command -v docker &>/dev/null || handle_error "Docker 安装失败"
     ok "Docker 安装成功: $(docker_version)"
@@ -128,7 +123,7 @@ setup_config() {
     local f linked=0
     for f in "$DATA_DIR"/*; do
       [[ -f "$f" ]] || continue
-      ln -sf "$f" "$CONF_DIR/$(basename "$f")"
+      ln -sfn "$f" "$CONF_DIR/$(basename "$f")"
       ok "已链接 $(basename "$f")"
       linked=1
     done
@@ -147,18 +142,16 @@ setup_config() {
   mkdir -p "$CONF_DIR/ruleset" "$CONF_DIR/ui"
 
   # config.yaml 是必需文件，失败则终止（避免带病启动）
-  dl_file "https://git.luxxk.dpdns.org/raw.githubusercontent.com/tyy840913/mihomo-proxy/refs/heads/master/mihomo-docker/files/config.yaml" \
+  dl_file "https://cdn.luxxk.dpdns.org/raw.githubusercontent.com/tyy840913/mihomo-proxy/refs/heads/master/mihomo-docker/files/config.yaml" \
           "$CONF_DIR/config.yaml" "Mihomo 配置" \
     || handle_error "config.yaml 下载失败，无法继续。请检查网络后重新运行安装"
 
   # 以下均为可选文件，失败仅警告
-  dl_file "https://git.luxxk.dpdns.org/raw.githubusercontent.com/tyy840913/backup/refs/heads/main/mihomo_config.sh" \
-          "$CONF_DIR/user-script.sh" "用户脚本" \
-    && chmod +x "$CONF_DIR/user-script.sh" || warn "用户脚本下载失败（可选）"
+  # 仓库内实际文件是 mihomo_config.yaml（非 mihomo_config.sh）；Git 下载走 CDN 中间代理
 
   if [[ ! -f "$CONF_DIR/ui/index.html" ]]; then
     local tmpd; tmpd=$(mktemp -d)
-    if dl_file "https://git.luxxk.dpdns.org/github.com/MetaCubeX/metacubexd/releases/download/v1.187.1/compressed-dist.tgz" \
+    if dl_file "https://cdn.luxxk.dpdns.org/github.com/MetaCubeX/metacubexd/releases/download/v1.187.1/compressed-dist.tgz" \
                "$tmpd/ui.tgz" "UI 面板"; then
       if tar -xzf "$tmpd/ui.tgz" -C "$CONF_DIR/ui" 2>/dev/null; then
         ok "UI 解压完成"
@@ -171,7 +164,7 @@ setup_config() {
   fi
 
   if [[ ! -f "$CONF_DIR/Country.mmdb" ]]; then
-    dl_file "https://git.woskee.dpdns.org/github.com/MetaCubeX/meta-rules-dat/releases/download/latest/country.mmdb" \
+    dl_file "https://cdn.woskee.dpdns.org/github.com/MetaCubeX/meta-rules-dat/releases/download/latest/country.mmdb" \
             "$CONF_DIR/Country.mmdb" "GeoIP 数据库" \
       || warn "GeoIP 下载失败，Mihomo 启动后会自动重试"
   fi

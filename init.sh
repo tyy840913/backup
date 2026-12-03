@@ -1,9 +1,8 @@
 #!/bin/bash
 
 # ============================================================
-#  系统初始化脚本
+#  系统初始化脚本（仅 Debian / Ubuntu，apt）
 #  功能：时区设置 | 中文环境 | 换源 | SSH 配置 | 系统清理
-#  支持：Ubuntu / Debian / CentOS / RHEL / Fedora / Alpine
 # ============================================================
 
 # --- 颜色 ---
@@ -18,18 +17,16 @@ check_root() {
     fi
 }
 
-# --- 发行版检测 ---
+# --- 发行版检测（仅 Debian/Ubuntu + apt）---
 detect_distro() {
     source /etc/os-release
     DISTRO="${ID,,}"
     CODENAME="${VERSION_CODENAME,,}"
     VER_MAJOR=$(echo "$VERSION_ID" | cut -d. -f1)
+    PKG="apt"
     case "$DISTRO" in
-        ubuntu|debian) PKG="apt" ;;
-        centos|rhel|almalinux|rocky) PKG="yum" ;;
-        fedora) PKG="dnf" ;;
-        alpine) PKG="apk" ;;
-        *) echo -e "${R}不支持的发行版：$DISTRO${N}"; exit 1 ;;
+        ubuntu|debian) ;;
+        *) echo -e "${R}不支持的发行版：$DISTRO（仅支持 Debian/Ubuntu + apt）${N}"; exit 1 ;;
     esac
     echo -e "${C}系统：${PRETTY_NAME:-$DISTRO}${N}"
 }
@@ -46,7 +43,7 @@ set_timezone() {
         timedatectl set-timezone Asia/Shanghai && echo -e "${G}时区设置成功${N}" || \
             echo -e "${R}timedatectl 设置失败${N}"
     else
-        ln -sf /usr/share/zoneinfo/Asia/Shanghai /etc/localtime && \
+        ln -sfn /usr/share/zoneinfo/Asia/Shanghai /etc/localtime && \
             echo -e "${G}时区设置成功${N}" || \
             echo -e "${R}链接失败，请检查 /usr/share/zoneinfo/Asia/Shanghai 是否存在${N}"
     fi
@@ -58,79 +55,47 @@ setup_chinese() {
     echo -e "\n${B}--- 配置中文环境 ---${N}"
 
     echo -e "${Y}检查中文字体...${N}"
-    local font_ok=false font_pkg=""
-    case "$DISTRO" in
-        ubuntu|debian)
-            dpkg -s fonts-wqy-zenhei &>/dev/null 2>&1 && font_ok=true
-            font_pkg="fonts-wqy-zenhei"
-            ;;
-        centos|rhel|almalinux|rocky|fedora)
-            rpm -q wqy-zenhei-fonts &>/dev/null 2>&1 && font_ok=true
-            font_pkg="wqy-zenhei-fonts"
-            ;;
-        alpine)
-            apk info -e wqy-zenhei &>/dev/null 2>&1 && font_ok=true
-            font_pkg="wqy-zenhei"
-            ;;
-    esac
+    local font_ok=false font_pkg="fonts-wqy-zenhei"
+    dpkg -s "$font_pkg" &>/dev/null && font_ok=true
     if $font_ok; then
         echo -e "${G}文泉驿字体已安装${N}"
     else
         echo "安装文泉驿字体..."
-        $PKG install -y "$font_pkg" >/dev/null 2>&1 && \
-            echo -e "${G}字体安装成功${N}" || \
-            echo -e "${R}字体安装失败${N}"
+        apt-get update -qq >/dev/null 2>&1 || true
+        apt-get install -y "$font_pkg" >/dev/null 2>&1 && \
+            echo -e "${G}字体安装成功${N}" || echo -e "${R}字体安装失败${N}"
     fi
 
     echo -e "${Y}配置中文 locale...${N}"
-    case "$DISTRO" in
-        ubuntu)
-            if grep -q 'LANG=zh_CN.UTF-8' /etc/default/locale 2>/dev/null; then
-                echo -e "${G}中文 locale 已配置${N}"; return 0
-            fi
-            $PKG install -y language-pack-zh-hans >/dev/null 2>&1 || true
-            if command -v locale-gen &>/dev/null; then
-                sed -i '/^# *zh_CN.UTF-8/s/^# *//' /etc/locale.gen 2>/dev/null
-                locale-gen zh_CN.UTF-8 >/dev/null 2>&1
-            fi
-            echo 'LANG=zh_CN.UTF-8' >> /etc/default/locale
-            ;;
-        debian)
-            if grep -q 'LANG=zh_CN.UTF-8' /etc/default/locale 2>/dev/null; then
-                echo -e "${G}中文 locale 已配置${N}"; return 0
-            fi
-            $PKG install -y locales >/dev/null 2>&1 || true
-            if command -v locale-gen &>/dev/null; then
-                sed -i '/^# *zh_CN.UTF-8/s/^# *//' /etc/locale.gen 2>/dev/null
-                locale-gen zh_CN.UTF-8 >/dev/null 2>&1
-            fi
-            echo 'LANG=zh_CN.UTF-8' >> /etc/default/locale
-            ;;
-        centos|rhel|almalinux|rocky|fedora)
-            if grep -q 'LANG=zh_CN.UTF-8' /etc/locale.conf 2>/dev/null; then
-                echo -e "${G}中文 locale 已配置${N}"; return 0
-            fi
-            localedef -c -f UTF-8 -i zh_CN zh_CN.UTF-8 2>/dev/null || true
-            echo 'LANG=zh_CN.UTF-8' >> /etc/locale.conf
-            ;;
-        alpine)
-            if grep -q 'LANG=zh_CN.UTF-8' /etc/environment 2>/dev/null; then
-                echo -e "${G}中文 locale 已配置${N}"; return 0
-            fi
-            echo 'LANG=zh_CN.UTF-8' >> /etc/environment
-            echo -e "${Y}Alpine locale 支持有限，仅设置环境变量${N}"
-            ;;
-    esac
+    local locale_file
+    if [[ "$DISTRO" = ubuntu ]]; then locale_file=/etc/default/locale; else locale_file=/etc/default/locale; fi
+
+    if grep -q 'LANG=zh_CN.UTF-8' /etc/default/locale 2>/dev/null; then
+        echo -e "${G}中文 locale 已配置${N}"; return 0
+    fi
+    apt-get update -qq >/dev/null 2>&1 || true
+    if [[ "$DISTRO" = ubuntu ]]; then
+        apt-get install -y language-pack-zh-hans >/dev/null 2>&1 || true
+    else
+        apt-get install -y locales >/dev/null 2>&1 || true
+    fi
+    if command -v locale-gen &>/dev/null; then
+        sed -i '/^# *zh_CN.UTF-8/s/^# *//' /etc/locale.gen 2>/dev/null
+        locale-gen zh_CN.UTF-8 >/dev/null 2>&1
+    fi
+    touch /etc/default/locale
+    # 不重复追加
+    grep -q 'LANG=zh_CN.UTF-8' /etc/default/locale 2>/dev/null || echo 'LANG=zh_CN.UTF-8' >> /etc/default/locale
     export LANG=zh_CN.UTF-8
     echo -e "${G}中文环境配置完成（部分更改需要重新登录生效）${N}"
 }
 
-# --- 3. 换源 ---
+# --- 3. 换源（apt；国内加速：清华/阿里云/中科大/华为）---
 select_mirror_and_apply() {
     echo -e "\n${B}--- 更换镜像源 ---${N}"
     echo "1) 阿里云    2) 腾讯云    3) 华为云"
     echo "4) 中科大    5) 清华大学  0) 跳过"
-    read -p "$(echo -e "${C}请选择镜像源：${N}")" m_choice
+    read -rp "$(echo -e "${C}请选择镜像源：${N}")" m_choice
 
     case "$m_choice" in
         1) HOST="mirrors.aliyun.com";   NAME="阿里云" ;;
@@ -142,28 +107,20 @@ select_mirror_and_apply() {
         *) echo -e "${R}无效选项${N}"; return 1 ;;
     esac
     echo -e "选择：${C}$NAME${N} ($HOST)"
-
-    case "$PKG" in
-        apt) apply_apt_mirror ;;
-        apk) apply_alpine_mirror ;;
-        yum|dnf) apply_rpm_mirror ;;
-    esac
+    apply_apt_mirror
 }
 
 apply_apt_mirror() {
     local BACKUP_DIR="/etc/apt/backup_$(date +%s)"
     mkdir -p "$BACKUP_DIR"
 
-    # 检测是否使用 DEB822 格式（Ubuntu 24.04+）
     local USE_DEB822=false
-    if ls /etc/apt/sources.list.d/*.sources &>/dev/null 2>&1; then
-        USE_DEB822=true
-    fi
+    if ls /etc/apt/sources.list.d/*.sources &>/dev/null 2>&1; then USE_DEB822=true; fi
 
     if $USE_DEB822; then
         echo -e "${Y}检测到 DEB822 格式，使用新格式配置...${N}"
-        # 备份并删除旧的 sources 文件
-        cp /etc/apt/sources.list.d/*.sources "$BACKUP_DIR/" 2>/dev/null
+        mkdir -p "$BACKUP_DIR/sources.list.d"
+        cp /etc/apt/sources.list.d/*.sources "$BACKUP_DIR/sources.list.d/" 2>/dev/null
         cp /etc/apt/sources.list "$BACKUP_DIR/" 2>/dev/null
         rm -f /etc/apt/sources.list.d/*.sources 2>/dev/null
         : > /etc/apt/sources.list
@@ -177,24 +134,23 @@ Suites: $CODENAME $CODENAME-updates $CODENAME-backports $CODENAME-security
 Components: main restricted universe multiverse
 Signed-By: $KEYRING
 EOF
-        elif [[ "$DISTRO" = debian ]]; then
+        else
             local KEYRING="/usr/share/keyrings/debian-archive-keyring.gpg"
             cat > /etc/apt/sources.list.d/debian.sources <<EOF
 Types: deb
 URIs: https://$HOST/debian/
 Suites: $CODENAME $CODENAME-updates $CODENAME-backports
-Components: main contrib non-free
+Components: main contrib non-free non-free-firmware
 Signed-By: $KEYRING
 
 Types: deb
 URIs: https://$HOST/debian-security/
 Suites: $CODENAME-security
-Components: main contrib non-free
+Components: main contrib non-free non-free-firmware
 Signed-By: $KEYRING
 EOF
         fi
     else
-        # 传统格式
         cp /etc/apt/sources.list "$BACKUP_DIR/" 2>/dev/null
         if [[ "$DISTRO" = ubuntu ]]; then
             cat > /etc/apt/sources.list <<EOF
@@ -203,9 +159,8 @@ deb https://$HOST/ubuntu/ $CODENAME-updates main restricted universe multiverse
 deb https://$HOST/ubuntu/ $CODENAME-backports main restricted universe multiverse
 deb https://$HOST/ubuntu/ $CODENAME-security main restricted universe multiverse
 EOF
-        elif [[ "$DISTRO" = debian ]]; then
-            local FW=""
-            [[ $VER_MAJOR -ge 12 ]] && FW="non-free-firmware"
+        else
+            local FW="non-free-firmware"
             cat > /etc/apt/sources.list <<EOF
 deb https://$HOST/debian/ $CODENAME main contrib non-free $FW
 deb https://$HOST/debian/ $CODENAME-updates main contrib non-free $FW
@@ -219,80 +174,34 @@ EOF
     echo "更新软件源..."
     apt-get update && echo -e "${G}换源成功${N}" || {
         echo -e "${R}更新失败，正在恢复备份...${N}"
-        cp -r "$BACKUP_DIR"/* /etc/apt/ 2>/dev/null
+        [ -f "$BACKUP_DIR/sources.list" ] && cp "$BACKUP_DIR/sources.list" /etc/apt/sources.list 2>/dev/null
+        if [ -d "$BACKUP_DIR/sources.list.d" ]; then
+            cp -a "$BACKUP_DIR/sources.list.d/." /etc/apt/sources.list.d/ 2>/dev/null
+        fi
         apt-get update
     }
-}
-
-apply_alpine_mirror() {
-    local VER=$(cut -d. -f1,2 < /etc/alpine-release)
-    cp /etc/apk/repositories /etc/apk/repositories.bak
-    cat > /etc/apk/repositories <<EOF
-https://$HOST/alpine/v$VER/main
-https://$HOST/alpine/v$VER/community
-EOF
-    apk update && echo -e "${G}换源成功${N}"
-}
-
-apply_rpm_mirror() {
-    local REPO_DIR="/etc/yum.repos.d"
-    local BAK="${REPO_DIR}.bak_$(date +%s)"
-    [[ -d "$REPO_DIR" ]] && cp -r "$REPO_DIR" "$BAK"
-
-    mkdir -p "$REPO_DIR"
-    if [[ $VER_MAJOR -le 7 ]]; then
-        cat > "${REPO_DIR}/custom.repo" <<EOF
-[base]
-name=CentOS-\$releasever - Base
-baseurl=https://$HOST/centos/\$releasever/os/\$basearch/
-gpgcheck=1
-gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-CentOS-7
-
-[updates]
-name=CentOS-\$releasever - Updates
-baseurl=https://$HOST/centos/\$releasever/updates/\$basearch/
-gpgcheck=1
-gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-CentOS-7
-EOF
-    else
-        cat > "${REPO_DIR}/custom.repo" <<EOF
-[BaseOS]
-name=CentOS Stream \$releasever - BaseOS
-baseurl=https://$HOST/centos-stream/\$releasever/BaseOS/\$basearch/os/
-gpgcheck=1
-enabled=1
-gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-centosofficial
-
-[AppStream]
-name=CentOS Stream \$releasever - AppStream
-baseurl=https://$HOST/centos-stream/\$releasever/AppStream/\$basearch/os/
-gpgcheck=1
-enabled=1
-gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-centosofficial
-EOF
-    fi
-    $PKG clean all && $PKG makecache && echo -e "${G}换源成功${N}"
 }
 
 # --- 4. SSH 配置 ---
 configure_ssh() {
     echo -e "\n${B}--- SSH 远程登录配置 ---${N}"
     echo -e "${R}!!! 开启 root/密码登录会增加安全风险 !!!${N}"
-    read -p "确认开启？(y/N): " confirm
+    read -rp "确认开启？(y/N): " confirm
     [[ ! "$confirm" =~ ^[Yy]$ ]] && echo "已取消" && return 0
 
     local CFG="/etc/ssh/sshd_config"
     if [[ ! -f "$CFG" ]]; then
         echo -e "${Y}未检测到 SSH 服务，尝试安装...${N}"
-        case "$DISTRO" in
-            ubuntu|debian) $PKG install -y openssh-server >/dev/null 2>&1 ;;
-            centos|rhel|almalinux|rocky|fedora) $PKG install -y openssh-server >/dev/null 2>&1 ;;
-            alpine) $PKG add openssh >/dev/null 2>&1 ;;
-        esac
+        apt-get update -qq >/dev/null 2>&1 || true
+        apt-get install -y openssh-server >/dev/null 2>&1
     fi
 
     sed -i 's/^#*PermitRootLogin.*/PermitRootLogin yes/' "$CFG" 2>/dev/null
     sed -i 's/^#*PasswordAuthentication.*/PasswordAuthentication yes/' "$CFG" 2>/dev/null
+
+    mkdir -p /etc/ssh/sshd_config.d
+    printf 'PermitRootLogin yes\nPasswordAuthentication yes\n' > /etc/ssh/sshd_config.d/00-init-root-password.conf
+    if command -v sshd &>/dev/null; then sshd -t 2>/dev/null || echo -e "${Y}sshd 配置校验未通过，请手动检查${N}"; fi
 
     if command -v systemctl &>/dev/null; then
         systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null || \
@@ -311,7 +220,7 @@ clean_system() {
 
     echo -n "清理临时文件..."
     for d in /tmp /var/tmp; do
-        [[ -d "$d" ]] && find "$d" -mindepth 1 -mtime +1 -exec rm -rf {} + 2>/dev/null
+        [[ -d "$d" ]] && find "$d" -mindepth 1 -mtime +1 -exec rm -rf -- {} + 2>/dev/null
     done
     echo -e " ${G}完成${N}"
 
@@ -323,28 +232,14 @@ clean_system() {
 
     echo -n "清理缓存..."
     for d in /root/.cache /root/.thumbnails; do
-        [[ -d "$d" ]] && find "$d" -mindepth 1 -mtime +30 -exec rm -rf {} + 2>/dev/null
+        [[ -d "$d" ]] && find "$d" -mindepth 1 -mtime +30 -exec rm -rf -- {} + 2>/dev/null
     done
     echo -e " ${G}完成${N}"
 
-    case "$PKG" in
-        apt)
-            echo -n "APT 清理..."
-            apt-get autoremove -y >/dev/null 2>&1
-            apt-get clean >/dev/null 2>&1
-            echo -e " ${G}完成${N}"
-            ;;
-        apk)
-            echo -n "APK 清理..."
-            apk cache clean >/dev/null 2>&1
-            echo -e " ${G}完成${N}"
-            ;;
-        yum|dnf)
-            echo -n "YUM/DNF 清理..."
-            $PKG clean all >/dev/null 2>&1
-            echo -e " ${G}完成${N}"
-            ;;
-    esac
+    echo -n "APT 清理..."
+    apt-get autoremove -y >/dev/null 2>&1
+    apt-get clean >/dev/null 2>&1
+    echo -e " ${G}完成${N}"
 
     if command -v updatedb &>/dev/null; then
         echo -n "更新数据库索引..."
@@ -371,7 +266,7 @@ main_menu() {
         echo " 6) 全部执行 (1→2→3→4→5)"
         echo " 0) 退出"
         echo -e "${C}==============================================${N}"
-        read -p "$(echo -e "${Y}请输入选项：${N}")" choice
+        read -rp "$(echo -e "${Y}请输入选项：${N}")" choice
 
         case "$choice" in
             1) set_timezone ;;
@@ -390,7 +285,7 @@ main_menu() {
             0) echo "退出"; exit 0 ;;
             *) echo -e "${R}无效选项${N}" ;;
         esac
-        read -p "按回车键继续..."
+        read -rp "按回车键继续..."
     done
 }
 
