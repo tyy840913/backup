@@ -25,6 +25,15 @@ catalog_file="${memory_tmpdir}/cata.txt"
 descriptions=()
 filenames=()
 
+# ============================================================
+# 内联脚本区（直接写在主脚本中，不下载子脚本）
+# 新增内联项：在 inline_keys / inline_descriptions 各加一项，
+#            并在下方 run_inline() 的 case 中加对应分支即可。
+# 菜单区在 cata.txt；内联区只在本文件。
+# ============================================================
+inline_keys=("xiaoya")
+inline_descriptions=("xiaoya-alist部署（内联：软链接 + 上游安装器）")
+
 # 退出时清理函数
 cleanup() {
     echo -e "\n${COLOR_TITLE}清理内存临时文件...${COLOR_RESET}"
@@ -82,6 +91,40 @@ parse_catalog() {
     done < "$catalog_file"
 }
 
+# 把内联项追加到菜单末尾（单独一段）
+load_inline() {
+    descriptions+=("**********************************************")
+    filenames+=("")
+    local i
+    for i in "${!inline_keys[@]}"; do
+        descriptions+=("${inline_descriptions[i]}")
+        filenames+=("@inline/${inline_keys[i]}")
+    done
+}
+
+# 执行内联项（不下载子脚本）
+run_inline() {
+    case "$1" in
+        xiaoya)
+            echo -e "\n${COLOR_TITLE}xiaoya：创建软链接并运行上游安装器${COLOR_RESET}"
+            mkdir -p /docker_data/xiaoya
+            if [[ -d /etc/xiaoya && ! -L /etc/xiaoya ]]; then
+                local bak="/etc/xiaoya.bak.$(date +%Y%m%d%H%M%S)"
+                mv /etc/xiaoya "$bak"
+                echo -e "${COLOR_TITLE}已备份原目录到 $bak${COLOR_RESET}"
+            fi
+            ln -sfn /docker_data/xiaoya /etc/xiaoya
+            echo "已创建软链接: /etc/xiaoya -> /docker_data/xiaoya"
+            bash -c "$(curl --insecure -fsSL https://ddsrem.com/xiaoya_install.sh)"
+            ;;
+        *)
+            echo -e "${COLOR_ERROR}未知内联项：$1${COLOR_RESET}"
+            return 1
+            ;;
+    esac
+    echo -e "\n${COLOR_DIVIDER}═══════════════ 操作完成 ═══════════════${COLOR_RESET}"
+}
+
 # 打印分割线
 print_divider() {
     echo -e "${COLOR_DIVIDER}===============================================${COLOR_RESET}"
@@ -120,22 +163,14 @@ show_interface() {
 # 执行子脚本（完全内存操作）
 run_script() {
     local index=$(($1 - 1))
+    local name="${filenames[index]}"
 
-    # xiaoya 已内联在主脚本：不下载子脚本 xiaoya.sh
-    # 1) 创建软链接 /etc/xiaoya -> /docker_data/xiaoya
-    # 2) 运行上游安装器
-    if [[ "${filenames[index]}" == "xiaoya.sh" ]]; then
-        echo -e "\n${COLOR_TITLE}xiaoya：创建软链接并运行上游安装器${COLOR_RESET}"
-        mkdir -p /docker_data/xiaoya
-        if [[ -d /etc/xiaoya && ! -L /etc/xiaoya ]]; then
-            local bak="/etc/xiaoya.bak.$(date +%Y%m%d%H%M%S)"
-            mv /etc/xiaoya "$bak"
-            echo -e "${COLOR_TITLE}已备份原目录到 $bak${COLOR_RESET}"
-        fi
-        ln -sfn /docker_data/xiaoya /etc/xiaoya
-        echo "已创建软链接: /etc/xiaoya -> /docker_data/xiaoya"
-        bash -c "$(curl --insecure -fsSL https://ddsrem.com/xiaoya_install.sh)"
-        echo -e "\n${COLOR_DIVIDER}═══════════════ 操作完成 ═══════════════${COLOR_RESET}"
+    # 分割线（空文件名）不是菜单项，直接返回
+    [[ -z "$name" ]] && return 0
+
+    # 内联项：@inline/<key>，直接在主脚本执行，不下载
+    if [[ "$name" == @inline/* ]]; then
+        run_inline "${name#@inline/}"
         return 0
     fi
 
@@ -247,6 +282,7 @@ run_script() {
 init_memory_space
 download_catalog
 parse_catalog
+load_inline
 
 # 主循环
 while true; do
