@@ -120,6 +120,25 @@ show_interface() {
 # 执行子脚本（完全内存操作）
 run_script() {
     local index=$(($1 - 1))
+
+    # xiaoya 已内联在主脚本：不下载子脚本 xiaoya.sh
+    # 1) 创建软链接 /etc/xiaoya -> /docker_data/xiaoya
+    # 2) 运行上游安装器
+    if [[ "${filenames[index]}" == "xiaoya.sh" ]]; then
+        echo -e "\n${COLOR_TITLE}xiaoya：创建软链接并运行上游安装器${COLOR_RESET}"
+        mkdir -p /docker_data/xiaoya
+        if [[ -d /etc/xiaoya && ! -L /etc/xiaoya ]]; then
+            local bak="/etc/xiaoya.bak.$(date +%Y%m%d%H%M%S)"
+            mv /etc/xiaoya "$bak"
+            echo -e "${COLOR_TITLE}已备份原目录到 $bak${COLOR_RESET}"
+        fi
+        ln -sfn /docker_data/xiaoya /etc/xiaoya
+        echo "已创建软链接: /etc/xiaoya -> /docker_data/xiaoya"
+        bash -c "$(curl --insecure -fsSL https://ddsrem.com/xiaoya_install.sh)"
+        echo -e "\n${COLOR_DIVIDER}═══════════════ 操作完成 ═══════════════${COLOR_RESET}"
+        return 0
+    fi
+
     local script_url="${base_url}/${filenames[index]}"
     local tmp_script="${memory_tmpdir}/${filenames[index]##*/}"  # 内存临时脚本
     
