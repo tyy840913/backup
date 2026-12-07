@@ -33,7 +33,7 @@ menu_indices=()   # 显示序号 -> descriptions/filenames 的真实下标
 # 菜单区在 cata.txt；内联区只在本文件。
 # ============================================================
 inline_keys=("xiaoya")
-inline_descriptions=("xiaoya-alist部署（内联：软链接 + 上游安装器）")
+inline_descriptions=('xiaoya-alist部署（bash -c "$(curl --insecure -fsSL https://ddsrem.com/xiaoya_install.sh)"）')
 
 # 内联脚本下载的 CDN 加速前缀（拼接在原始 URL 前面）
 CDN_PROXY="https://cdn.woskee.nyc.mn/"
