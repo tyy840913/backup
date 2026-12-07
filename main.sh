@@ -118,16 +118,18 @@ run_inline() {
             fi
             ln -sfn /docker_data/xiaoya /etc/xiaoya
             echo "已创建软链接: /etc/xiaoya -> /docker_data/xiaoya"
-            # URL 前加 CDN 加速：https://cdn.woskee.nyc.mn/https://ddsrem.com/xiaoya_install.sh
-            # 优先 CDN，失败再直连；curl -f 失败/空内容不执行
-            local url script
-            for url in "${CDN_PROXY}https://ddsrem.com/xiaoya_install.sh" "https://ddsrem.com/xiaoya_install.sh"; do
-                if script="$(curl --insecure -fsSL "$url")" && [[ -n "$script" ]]; then
-                    bash -c "$script"
-                    break
-                fi
-                echo -e "${COLOR_ERROR}下载失败：$url${COLOR_RESET}"
-            done
+            # 优先走本地代理 7890（外层下载 + 上游脚本内部的 curl 都经过代理）；
+            # 本地代理不可用时回退 CDN 加速前缀
+            local proxy="http://127.0.0.1:7890" script=""
+            if script="$(http_proxy="$proxy" https_proxy="$proxy" no_proxy="127.0.0.1,localhost" \
+                        curl --insecure -fsSL https://ddsrem.com/xiaoya_install.sh)" && [[ -n "$script" ]]; then
+                http_proxy="$proxy" https_proxy="$proxy" no_proxy="127.0.0.1,localhost" bash -c "$script"
+            elif script="$(curl --insecure -fsSL "${CDN_PROXY}https://ddsrem.com/xiaoya_install.sh")" && [[ -n "$script" ]]; then
+                bash -c "$script"
+            else
+                echo -e "${COLOR_ERROR}下载失败（本地代理 $proxy 与 CDN 均不可用）${COLOR_RESET}"
+                return 1
+            fi
             ;;
         *)
             echo -e "${COLOR_ERROR}未知内联项：$1${COLOR_RESET}"
