@@ -34,6 +34,9 @@ filenames=()
 inline_keys=("xiaoya")
 inline_descriptions=("xiaoya-alist部署（内联：软链接 + 上游安装器）")
 
+# 内联脚本下载的 CDN 加速前缀（拼接在原始 URL 前面）
+CDN_PROXY="https://cdn.woskee.nyc.mn/"
+
 # 退出时清理函数
 cleanup() {
     echo -e "\n${COLOR_TITLE}清理内存临时文件...${COLOR_RESET}"
@@ -115,7 +118,16 @@ run_inline() {
             fi
             ln -sfn /docker_data/xiaoya /etc/xiaoya
             echo "已创建软链接: /etc/xiaoya -> /docker_data/xiaoya"
-            bash -c "$(curl --insecure -fsSL https://ddsrem.com/xiaoya_install.sh)"
+            # URL 前加 CDN 加速：https://cdn.woskee.nyc.mn/https://ddsrem.com/xiaoya_install.sh
+            # 优先 CDN，失败再直连；curl -f 失败/空内容不执行
+            local url script
+            for url in "${CDN_PROXY}https://ddsrem.com/xiaoya_install.sh" "https://ddsrem.com/xiaoya_install.sh"; do
+                if script="$(curl --insecure -fsSL "$url")" && [[ -n "$script" ]]; then
+                    bash -c "$script"
+                    break
+                fi
+                echo -e "${COLOR_ERROR}下载失败：$url${COLOR_RESET}"
+            done
             ;;
         *)
             echo -e "${COLOR_ERROR}未知内联项：$1${COLOR_RESET}"
