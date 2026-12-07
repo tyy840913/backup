@@ -114,15 +114,33 @@ run_inline() {
     fi
     case "$1" in
         xiaoya)
-            echo -e "\n${COLOR_TITLE}xiaoya：创建软链接并运行上游安装器${COLOR_RESET}"
-            mkdir -p /docker_data/xiaoya
-            if [[ -d /etc/xiaoya && ! -L /etc/xiaoya ]]; then
-                local bak="/etc/xiaoya.bak.$(date +%Y%m%d%H%M%S)"
-                mv /etc/xiaoya "$bak"
-                echo -e "${COLOR_TITLE}已备份原目录到 $bak${COLOR_RESET}"
-            fi
-            ln -sfn /docker_data/xiaoya /etc/xiaoya
-            echo "已创建软链接: /etc/xiaoya -> /docker_data/xiaoya"
+            echo -e "\n${COLOR_TITLE}xiaoya：链接文件并运行第三方安装命令${COLOR_RESET}"
+            # /docker_data/xiaoya 是源目录（token / folder_id 真实数据）
+            # /etc/xiaoya 是真实目录，三个文件链接到源目录：
+            #   上游容器只挂载 /etc/xiaoya:/data，文件软链接在容器内会断链，
+            #   所以用硬链接（同 inode，容器内即真实文件，两侧写入互相同步）
+            [[ -L /etc/xiaoya ]] && rm -f /etc/xiaoya   # 移除旧方案的整目录软链接（只删链接本身）
+            mkdir -p /etc/xiaoya /docker_data/xiaoya
+            local f
+            for f in mytoken.txt myopentoken.txt temp_transfer_folder_id.txt; do
+                if [[ -f /etc/xiaoya/$f && ! -L /etc/xiaoya/$f ]]; then
+                    # 已是同一 inode（硬链接）则跳过
+                    if [[ -f /docker_data/xiaoya/$f ]] &&
+                       [[ "$(stat -c %i /etc/xiaoya/$f)" == "$(stat -c %i /docker_data/xiaoya/$f)" ]]; then
+                        continue
+                    fi
+                    # /etc 侧有较新内容（例如上游改过 token）：同步回源目录
+                    if [[ ! -f /docker_data/xiaoya/$f ]] || [[ /etc/xiaoya/$f -nt /docker_data/xiaoya/$f ]]; then
+                        cp -f /etc/xiaoya/$f /docker_data/xiaoya/$f
+                    fi
+                fi
+                if ! ln -f /docker_data/xiaoya/$f /etc/xiaoya/$f 2>/dev/null; then
+                    # 跨文件系统无法硬链接：退化为复制并提示（两侧不再自动同步）
+                    cp -f /docker_data/xiaoya/$f /etc/xiaoya/$f
+                    echo -e "${COLOR_ERROR}/etc 与 /docker_data 不在同一文件系统，$f 无法硬链接，已复制${COLOR_RESET}"
+                fi
+            done
+            echo "已链接: mytoken.txt / myopentoken.txt / temp_transfer_folder_id.txt (/etc/xiaoya <-> /docker_data/xiaoya)"
             # 优先走本地代理 7890（外层下载 + 上游脚本内部的 curl 都经过代理）；
             # 本地代理不可用时回退 CDN 加速前缀
             local proxy="http://127.0.0.1:7890" script=""
