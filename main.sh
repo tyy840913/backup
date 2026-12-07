@@ -24,6 +24,7 @@ memory_tmpdir="/dev/shm/script_platform_$$"
 catalog_file="${memory_tmpdir}/cata.txt"
 descriptions=()
 filenames=()
+menu_indices=()   # 显示序号 -> descriptions/filenames 的真实下标
 
 # ============================================================
 # 内联脚本区（直接写在主脚本中，不下载子脚本）
@@ -107,6 +108,10 @@ load_inline() {
 
 # 执行内联项（不下载子脚本）
 run_inline() {
+    if [[ $EUID -ne 0 ]]; then
+        echo -e "${COLOR_ERROR}内联脚本需要 root 权限，请用 sudo 或 root 运行 main.sh${COLOR_RESET}"
+        return 1
+    fi
     case "$1" in
         xiaoya)
             echo -e "\n${COLOR_TITLE}xiaoya：创建软链接并运行上游安装器${COLOR_RESET}"
@@ -154,7 +159,9 @@ show_interface() {
     print_divider
     echo -e "${COLOR_RESET}"
 
-    # 显示菜单项
+    # 显示菜单项（分割线不占编号）
+    menu_indices=()
+    local n=0 i
     for i in "${!descriptions[@]}"; do
         if [[ -z "${filenames[i]}" ]]; then
             # 显示分割线（彩色）
@@ -162,9 +169,10 @@ show_interface() {
             echo -e "${COLOR_DIVIDER}${descriptions[i]}${COLOR_RESET}"
             echo ""
         else
-            # 显示正常菜单项
+            n=$((n + 1))
+            menu_indices+=("$i")
             printf "${COLOR_OPTION}%2d.${COLOR_RESET} ${COLOR_TITLE}%-30s${COLOR_RESET}\n" \
-                   $((i+1)) "${descriptions[i]}"
+                   "$n" "${descriptions[i]}"
         fi
     done
 
@@ -176,7 +184,7 @@ show_interface() {
 
 # 执行子脚本（完全内存操作）
 run_script() {
-    local index=$(($1 - 1))
+    local index="${menu_indices[$(($1 - 1))]}"
     local name="${filenames[index]}"
 
     # 分割线（空文件名）不是菜单项，直接返回
@@ -309,7 +317,7 @@ while true; do
             if ((choice == 0)); then
                 echo -e "\n${COLOR_TITLE}感谢使用，再见！${COLOR_RESET}"
                 exit 0
-            elif ((choice > 0 && choice <= ${#descriptions[@]})); then
+            elif ((choice > 0 && choice <= ${#menu_indices[@]})); then
                 break
             fi
         fi
