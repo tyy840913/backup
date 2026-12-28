@@ -23,7 +23,7 @@
   ```
 - **webconf.sh** — 📄 Nginx & Caddy 配置快速生成
   ```bash
-  bash <(curl -sL https://raw.githubusercontent.com/tyy840913/backup/refs/heads/main/webconf.sh)
+  bash <(curl -sL https://cdn.woskee.nyc.mn/raw.githubusercontent.com/tyy840913/backup/refs/heads/main/webconf.sh)
   ```
 - **LXC一键脚本.sh** — 📦 LXC 容器创建
   ```bash
@@ -31,7 +31,7 @@
   ```
 - **vps-node-deploy.sh** — 🚀 VPS 代理节点部署
   ```bash
-  bash <(curl -sL https://raw.githubusercontent.com/tyy840913/backup/refs/heads/main/vps-node-deploy.sh)
+  bash <(curl -sL https://cdn.woskee.nyc.mn/raw.githubusercontent.com/tyy840913/backup/refs/heads/main/vps-node-deploy.sh)
   ```
 
 ## 🌐 代理与网络
@@ -45,11 +45,11 @@
 
 - **acme-ssl.sh** — 🛡️ ACME SSL 证书申请
   ```bash
-  bash <(curl -sL https://raw.githubusercontent.com/tyy840913/backup/refs/heads/main/acme-ssl.sh)
+  bash <(curl -sL https://cdn.woskee.nyc.mn/raw.githubusercontent.com/tyy840913/backup/refs/heads/main/acme-ssl.sh)
   ```
 - **webroot.sh** — 🌿 Webroot 方式证书申请
   ```bash
-  bash <(curl -sL https://raw.githubusercontent.com/tyy840913/backup/refs/heads/main/webroot.sh)
+  bash <(curl -sL https://cdn.woskee.nyc.mn/raw.githubusercontent.com/tyy840913/backup/refs/heads/main/webroot.sh)
   ```
 
 ---
