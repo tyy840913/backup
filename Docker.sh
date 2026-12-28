@@ -66,11 +66,11 @@ setup_compose() {
 
 # 用临时 source 从国内镜像一次性装 docker.io（不改系统源、不用 Docker 官方源）
 install_dockerio_from_mirror() {
-    local mirror="$1" tmp repo
+    local mirror="$1" tmp repo comps
     tmp="$(mktemp -d)"
-    if [[ "$OS" = ubuntu ]]; then repo=ubuntu; else repo=debian; fi
-    printf 'deb https://%s/%s %s main universe contrib non-free non-free-firmware\n' \
-        "$mirror" "$repo" "$CODENAME" > "$tmp/list"
+    if [[ "$OS" = ubuntu ]]; then repo=ubuntu; comps="main universe"; else repo=debian; comps="main contrib non-free non-free-firmware"; fi
+    printf 'deb https://%s/%s %s %s\n' \
+        "$mirror" "$repo" "$CODENAME" "$comps" > "$tmp/list"
     apt-get update -qq \
         -o Dir::Etc::sourcelist="$tmp/list" -o Dir::Etc::sourceparts="-" -o APT::Get::List-Cleanup=0 \
         2>/dev/null || { rm -rf "$tmp"; return 1; }
@@ -85,6 +85,9 @@ install_docker() {
     echo -e "\n${B}--- 安装 Docker（社区版 docker.io，不用 Docker 官方源）---${N}"
     if command -v docker &>/dev/null; then
         echo -e "${Y}Docker 已安装，版本：$(docker --version 2>/dev/null)${N}"
+        if dpkg -s docker-ce &>/dev/null 2>&1; then
+            echo -e "${R}警告：当前为 Docker CE，重装会替换为发行版 docker.io，可能影响现有容器与镜像存储！${N}"
+        fi
         local reinstall
         read -rp "Docker 已安装，是否仍重新安装？[y/N]: " reinstall
         if [[ ! "$reinstall" =~ ^[Yy]$ ]]; then

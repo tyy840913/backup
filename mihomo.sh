@@ -117,14 +117,26 @@ setup_config() {
   echo -e "\n${B}--- 检查配置 ---${N}"
   mkdir -p "$CONF_DIR" "$DATA_DIR"
 
-  # 优先级 1: DATA_DIR 已有配置 → 软链到 CONF_DIR（数据目录优先）
+  # 优先级 1: DATA_DIR 已有配置 → 硬链到 CONF_DIR（容器挂载只认硬链接，软链在容器内会断链）
   if [[ -f "$DATA_DIR/config.yaml" ]]; then
     ok "从 $DATA_DIR 检测到配置"
-    local f linked=0
+    local f target linked=0
     for f in "$DATA_DIR"/*; do
       [[ -f "$f" ]] || continue
-      ln -sfn "$f" "$CONF_DIR/$(basename "$f")"
-      ok "已链接 $(basename "$f")"
+      target="$CONF_DIR/$(basename "$f")"
+      if [[ -f "$target" && "$(stat -c %i "$f" 2>/dev/null)" == "$(stat -c %i "$target" 2>/dev/null)" ]]; then
+        ok "已是硬链接: $(basename "$f")"
+        linked=1
+        continue
+      fi
+      if ln -f "$f" "$target" 2>/dev/null; then
+        ok "已硬链接 $(basename "$f")"
+      elif ln -sfn "$f" "$target" 2>/dev/null; then
+        warn "$(basename "$f") 跨文件系统，已退化为软链接（容器内可能断链）"
+      else
+        warn "链接 $(basename "$f") 失败"
+        continue
+      fi
       linked=1
     done
     ((linked)) || warn "$DATA_DIR 中没有需要链接的文件"
@@ -287,8 +299,8 @@ cmd_uninstall() {
   fi
 
   local re
-  read -rp "是否同时删除配置和数据目录（$CONF_DIR / $DATA_DIR）？[y/N]: " re
-  if [[ "$re" =~ ^[yY]$ ]]; then
+  read -rp "是否同时删除配置和数据目录（$CONF_DIR / $DATA_DIR，其中 $DATA_DIR 是备份真身）？输入 yes 确认: " re
+  if [[ "$re" == "yes" ]]; then
     rm -rf "$CONF_DIR" "$DATA_DIR"
     ok "配置和数据目录已删除"
   else

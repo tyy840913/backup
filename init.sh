@@ -174,6 +174,8 @@ EOF
     echo "更新软件源..."
     apt-get update && echo -e "${G}换源成功${N}" || {
         echo -e "${R}更新失败，正在恢复备份...${N}"
+        # 先删除本次新写入的源，避免与备份源并存
+        rm -f /etc/apt/sources.list.d/debian.sources /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null
         [ -f "$BACKUP_DIR/sources.list" ] && cp "$BACKUP_DIR/sources.list" /etc/apt/sources.list 2>/dev/null
         if [ -d "$BACKUP_DIR/sources.list.d" ]; then
             cp -a "$BACKUP_DIR/sources.list.d/." /etc/apt/sources.list.d/ 2>/dev/null
@@ -220,7 +222,8 @@ clean_system() {
 
     echo -n "清理临时文件..."
     for d in /tmp /var/tmp; do
-        [[ -d "$d" ]] && find "$d" -mindepth 1 -mtime +1 -exec rm -rf -- {} + 2>/dev/null
+        # 保留运行时目录（.bun-*、opencode），避免误删正在使用的会话文件
+        [[ -d "$d" ]] && find "$d" -mindepth 1 \( -name '.bun-*' -o -name 'opencode' \) -prune -o -mtime +1 -exec rm -rf -- {} + 2>/dev/null
     done
     echo -e " ${G}完成${N}"
 
