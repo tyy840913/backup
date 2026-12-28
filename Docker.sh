@@ -47,6 +47,16 @@ install_dependencies() {
     echo -e "${G}依赖安装完成${N}"
 }
 
+# 等待 Docker daemon 就绪（新装后不会立刻可用）
+wait_docker_ready() {
+    local i
+    for ((i = 0; i < 30; i++)); do
+        docker info &>/dev/null && return 0
+        sleep 1
+    done
+    return 1
+}
+
 # 启动 docker daemon（systemd 优先，回退 service）
 start_docker() {
     if command -v systemctl &>/dev/null; then
@@ -55,6 +65,7 @@ start_docker() {
     else
         service docker start >/dev/null 2>&1 || true
     fi
+    wait_docker_ready || echo -e "${Y}警告：Docker 服务尚未就绪，请稍后检查 systemctl status docker${N}"
 }
 
 # 安装 Docker 后检查 Compose；社区版不带时才装 docker-compose-v2，已有就不再装
@@ -85,15 +96,23 @@ install_docker() {
     echo -e "\n${B}--- 安装 Docker（社区版 docker.io，不用 Docker 官方源）---${N}"
     if command -v docker &>/dev/null; then
         echo -e "${Y}Docker 已安装，版本：$(docker --version 2>/dev/null)${N}"
-        if dpkg -s docker-ce &>/dev/null 2>&1; then
-            echo -e "${R}警告：当前为 Docker CE，重装会替换为发行版 docker.io，可能影响现有容器与镜像存储！${N}"
-        fi
         local reinstall
         read -rp "Docker 已安装，是否仍重新安装？[y/N]: " reinstall
         if [[ ! "$reinstall" =~ ^[Yy]$ ]]; then
             if ! pgrep dockerd &>/dev/null; then start_docker; fi
             setup_compose
             return 0
+        fi
+        if dpkg -s docker-ce &>/dev/null 2>&1; then
+            echo -e "${R}警告：当前为 Docker CE，重装会替换为发行版 docker.io，可能影响现有容器与镜像存储！${N}"
+            local force_ce
+            read -rp "确认要把 Docker CE 替换为发行版 docker.io？输入 yes 继续: " force_ce
+            if [[ "$force_ce" != "yes" ]]; then
+                echo -e "${Y}已取消重装${N}"
+                if ! pgrep dockerd &>/dev/null; then start_docker; fi
+                setup_compose
+                return 0
+            fi
         fi
     fi
 

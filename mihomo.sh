@@ -143,8 +143,14 @@ setup_config() {
     return 0
   fi
 
-  # 优先级 2: CONF_DIR 已有配置 → 直接使用
+  # 优先级 2: CONF_DIR 已有配置 → 直接使用，并把真身补到 DATA_DIR（保持备份体系）
   if [[ -f "$CONF_DIR/config.yaml" ]]; then
+    if [[ ! -f "$DATA_DIR/config.yaml" ]]; then
+      mkdir -p "$DATA_DIR"
+      cp -a "$CONF_DIR/config.yaml" "$DATA_DIR/config.yaml"
+      ln -f "$DATA_DIR/config.yaml" "$CONF_DIR/config.yaml" 2>/dev/null || \
+        warn "无法将 $CONF_DIR/config.yaml 改为硬链接（跨文件系统），仍使用现有文件"
+    fi
     ok "使用现有配置: $CONF_DIR"
     return 0
   fi
@@ -267,18 +273,17 @@ cmd_install() {
   require_root install
   echo -e "\n${C}══════════ 开始安装 ══════════${N}"
 
-  # 已有容器 → 询问是否重新部署
+  detect_os
+  echo -e "${C}→ 检查系统依赖...${N}"; ensure_tools
+  echo -e "${C}→ 检查 Docker...${N}";  install_docker
+
+  # 先确认用户意图；旧容器由 start_container 在配置/镜像就绪后再删除，避免中途失败导致代理中断
   if container_exists; then
     local re
     read -rp "已检测到 $CONTAINER 容器，是否重新部署？[y/N]: " re
     [[ "$re" =~ ^[yY]$ ]] || { echo -e "${Y}已取消${N}"; return 0; }
-    echo -e "${C}→ 删除旧容器...${N}"
-    remove_container
   fi
 
-  detect_os
-  echo -e "${C}→ 检查系统依赖...${N}"; ensure_tools
-  echo -e "${C}→ 检查 Docker...${N}";  install_docker
   start_container
 
   echo -e "\n${G}══════════ 安装完成 ══════════${N}"

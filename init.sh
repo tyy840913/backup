@@ -114,15 +114,26 @@ apply_apt_mirror() {
     local BACKUP_DIR="/etc/apt/backup_$(date +%s)"
     mkdir -p "$BACKUP_DIR"
 
+    # 只处理发行版自身的源文件，保留 sources.list.d 下第三方 *.sources（如 docker.sources）
+    local DIST_SOURCES
+    if [[ "$DISTRO" = ubuntu ]]; then
+        DIST_SOURCES="/etc/apt/sources.list.d/ubuntu.sources"
+    else
+        DIST_SOURCES="/etc/apt/sources.list.d/debian.sources"
+    fi
     local USE_DEB822=false
-    if ls /etc/apt/sources.list.d/*.sources &>/dev/null 2>&1; then USE_DEB822=true; fi
+    if [ -f "$DIST_SOURCES" ]; then USE_DEB822=true; fi
 
     if $USE_DEB822; then
         echo -e "${Y}检测到 DEB822 格式，使用新格式配置...${N}"
         mkdir -p "$BACKUP_DIR/sources.list.d"
-        cp /etc/apt/sources.list.d/*.sources "$BACKUP_DIR/sources.list.d/" 2>/dev/null
-        cp /etc/apt/sources.list "$BACKUP_DIR/" 2>/dev/null
-        rm -f /etc/apt/sources.list.d/*.sources 2>/dev/null
+        cp "$DIST_SOURCES" "$BACKUP_DIR/sources.list.d/" 2>/dev/null
+        if [ -f /etc/apt/sources.list ]; then
+            cp /etc/apt/sources.list "$BACKUP_DIR/"
+        else
+            touch "$BACKUP_DIR/sources.list.absent"
+        fi
+        rm -f "$DIST_SOURCES" 2>/dev/null
         : > /etc/apt/sources.list
 
         if [[ "$DISTRO" = ubuntu ]]; then
@@ -151,7 +162,11 @@ Signed-By: $KEYRING
 EOF
         fi
     else
-        cp /etc/apt/sources.list "$BACKUP_DIR/" 2>/dev/null
+        if [ -f /etc/apt/sources.list ]; then
+            cp /etc/apt/sources.list "$BACKUP_DIR/"
+        else
+            touch "$BACKUP_DIR/sources.list.absent"
+        fi
         if [[ "$DISTRO" = ubuntu ]]; then
             cat > /etc/apt/sources.list <<EOF
 deb https://$HOST/ubuntu/ $CODENAME main restricted universe multiverse
@@ -174,9 +189,13 @@ EOF
     echo "更新软件源..."
     apt-get update && echo -e "${G}换源成功${N}" || {
         echo -e "${R}更新失败，正在恢复备份...${N}"
-        # 先删除本次新写入的源，避免与备份源并存
-        rm -f /etc/apt/sources.list.d/debian.sources /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null
-        [ -f "$BACKUP_DIR/sources.list" ] && cp "$BACKUP_DIR/sources.list" /etc/apt/sources.list 2>/dev/null
+        # 先删除本次新写入的发行版源，再从备份还原（其他第三方源未动过）
+        rm -f "$DIST_SOURCES" 2>/dev/null
+        if [ -f "$BACKUP_DIR/sources.list" ]; then
+            cp "$BACKUP_DIR/sources.list" /etc/apt/sources.list 2>/dev/null
+        elif [ -f "$BACKUP_DIR/sources.list.absent" ]; then
+            rm -f /etc/apt/sources.list 2>/dev/null
+        fi
         if [ -d "$BACKUP_DIR/sources.list.d" ]; then
             cp -a "$BACKUP_DIR/sources.list.d/." /etc/apt/sources.list.d/ 2>/dev/null
         fi
@@ -203,7 +222,12 @@ configure_ssh() {
 
     mkdir -p /etc/ssh/sshd_config.d
     printf 'PermitRootLogin yes\nPasswordAuthentication yes\n' > /etc/ssh/sshd_config.d/00-init-root-password.conf
-    if command -v sshd &>/dev/null; then sshd -t 2>/dev/null || echo -e "${Y}sshd 配置校验未通过，请手动检查${N}"; fi
+    if command -v sshd &>/dev/null; then
+        if ! sshd -t 2>/dev/null; then
+            echo -e "${R}sshd 配置校验未通过，已跳过重启，请手动检查${N}"
+            return 1
+        fi
+    fi
 
     if command -v systemctl &>/dev/null; then
         systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null || \
