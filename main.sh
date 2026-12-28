@@ -45,11 +45,12 @@ cleanup() {
     if [ -d "$memory_tmpdir" ]; then
         rm -rf "$memory_tmpdir" && echo "已清理内存目录: $memory_tmpdir"
     fi
-    exit 0
 }
 
-# 注册退出清理钩子
-trap cleanup EXIT INT TERM
+# 注册退出清理钩子（不覆盖原退出码；INT/TERM 明确终止并清理）
+trap cleanup EXIT
+trap 'trap - EXIT; cleanup; exit 130' INT
+trap 'trap - EXIT; cleanup; exit 143' TERM
 
 # 初始化内存工作区
 init_memory_space() {
@@ -155,10 +156,17 @@ run_inline() {
                         cp -f /etc/xiaoya/$f /docker_data/xiaoya/$f
                     fi
                 fi
+                if [[ ! -f /docker_data/xiaoya/$f ]]; then
+                    echo -e "${COLOR_ERROR}警告：缺少 /docker_data/xiaoya/$f（且 /etc/xiaoya/$f 无法提供有效源），跳过${COLOR_RESET}"
+                    continue
+                fi
                 if ! ln -f /docker_data/xiaoya/$f /etc/xiaoya/$f 2>/dev/null; then
                     # 跨文件系统无法硬链接：退化为复制并提示（两侧不再自动同步）
-                    cp -f /docker_data/xiaoya/$f /etc/xiaoya/$f
-                    echo -e "${COLOR_ERROR}/etc 与 /docker_data 不在同一文件系统，$f 无法硬链接，已复制${COLOR_RESET}"
+                    if cp -f /docker_data/xiaoya/$f /etc/xiaoya/$f 2>/dev/null; then
+                        echo -e "${COLOR_ERROR}/etc 与 /docker_data 不在同一文件系统，$f 无法硬链接，已复制${COLOR_RESET}"
+                    else
+                        echo -e "${COLOR_ERROR}错误：$f 复制失败，请检查 /etc/xiaoya 与 /docker_data/xiaoya 权限${COLOR_RESET}"
+                    fi
                 fi
             done
             echo "已链接: mytoken.txt / myopentoken.txt / temp_transfer_folder_id.txt (/etc/xiaoya <-> /docker_data/xiaoya)"
@@ -250,7 +258,8 @@ run_script() {
     local tmp_script="${memory_tmpdir}/${filenames[index]##*/}"  # 内存临时脚本
     
     echo -e "\n${COLOR_TITLE}正在获取 ${COLOR_OPTION}${filenames[index]}${COLOR_RESET}"
-    if curl -s "$script_url" -o "$tmp_script"; then
+    if curl -fsSL --connect-timeout 15 --retry 3 --retry-delay 1 --retry-connrefused \
+         "$script_url" -o "$tmp_script" && [[ -s "$tmp_script" ]]; then
         chmod +x "$tmp_script"
         
         # 定义一个函数用于处理换行符，避免代码重复
