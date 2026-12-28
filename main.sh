@@ -71,11 +71,32 @@ init_memory_space() {
 download_catalog() {
     if [ ! -f "$catalog_file" ]; then
         echo -e "${COLOR_TITLE}正在获取脚本目录到内存...${COLOR_RESET}"
-        if ! curl -s "${base_url}/cata.txt" -o "$catalog_file"; then
+        if ! curl -fsSL --connect-timeout 15 --retry 3 --retry-delay 1 --retry-connrefused \
+             "${base_url}/cata.txt" -o "$catalog_file"; then
             echo -e "${COLOR_ERROR}错误：目录文件下载失败！${COLOR_RESET}" >&2
             exit 1
         fi
     fi
+}
+
+# 生成 curl 包装器（放内存目录并前置 PATH），让上游脚本内部的 curl 也带超时/重试；
+# cdn 非空时把上游 GitHub / jsdelivr / ddsrem 请求一并重写走 CDN
+make_curl_wrapper() {
+    local bindir="$1" cdn="$2" real_curl="$3"
+    mkdir -p "$bindir"
+    cat > "$bindir/curl" <<WRAP
+#!/bin/bash
+args=()
+for a in "\$@"; do
+    case "\$a" in
+        https://raw.githubusercontent.com/*|https://fastly.jsdelivr.net/*|https://ddsrem.com/*)
+            args+=("${cdn}\$a") ;;
+        *) args+=("\$a") ;;
+    esac
+done
+exec "$real_curl" --connect-timeout 15 --retry 3 --retry-delay 1 --retry-connrefused "\${args[@]}"
+WRAP
+    chmod +x "$bindir/curl"
 }
 
 # 解析目录文件
@@ -141,17 +162,28 @@ run_inline() {
                 fi
             done
             echo "已链接: mytoken.txt / myopentoken.txt / temp_transfer_folder_id.txt (/etc/xiaoya <-> /docker_data/xiaoya)"
+            # 统一给外层与上游脚本内部所有 curl 加超时/重试，避免偶发 (28)/(35) 连接错误直接中断
             # 优先走本地代理 7890（外层下载 + 上游脚本内部的 curl 都经过代理）；
-            # 本地代理不可用时回退 CDN 加速前缀
+            # 本地代理不可用时回退 CDN，并把上游内部的 GitHub/jsdelivr/ddsrem 请求一并重写走 CDN
             local proxy="http://127.0.0.1:7890" script=""
-            if script="$(http_proxy="$proxy" https_proxy="$proxy" no_proxy="127.0.0.1,localhost" \
+            local wrapper_dir="${memory_tmpdir}/bin" real_curl
+            real_curl="$(command -v curl)"
+            make_curl_wrapper "$wrapper_dir" "" "$real_curl"
+            if script="$(PATH="$wrapper_dir:$PATH" http_proxy="$proxy" https_proxy="$proxy" \
+                        no_proxy="127.0.0.1,localhost" \
                         curl --insecure -fsSL https://ddsrem.com/xiaoya_install.sh)" && [[ -n "$script" ]]; then
-                http_proxy="$proxy" https_proxy="$proxy" no_proxy="127.0.0.1,localhost" bash -c "$script"
-            elif script="$(curl --insecure -fsSL "${CDN_PROXY}https://ddsrem.com/xiaoya_install.sh")" && [[ -n "$script" ]]; then
-                bash -c "$script"
+                PATH="$wrapper_dir:$PATH" http_proxy="$proxy" https_proxy="$proxy" \
+                    no_proxy="127.0.0.1,localhost" bash -c "$script"
             else
-                echo -e "${COLOR_ERROR}下载失败（本地代理 $proxy 与 CDN 均不可用）${COLOR_RESET}"
-                return 1
+                local no_proxy_env=(env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY -u all_proxy -u ALL_PROXY)
+                make_curl_wrapper "$wrapper_dir" "$CDN_PROXY" "$real_curl"
+                if script="$(PATH="$wrapper_dir:$PATH" "${no_proxy_env[@]}" \
+                            curl --insecure -fsSL "${CDN_PROXY}https://ddsrem.com/xiaoya_install.sh")" && [[ -n "$script" ]]; then
+                    PATH="$wrapper_dir:$PATH" "${no_proxy_env[@]}" bash -c "$script"
+                else
+                    echo -e "${COLOR_ERROR}下载失败（本地代理 $proxy 与 CDN 均不可用）${COLOR_RESET}"
+                    return 1
+                fi
             fi
             ;;
         *)
